@@ -204,3 +204,5 @@ benchmarks/         published solos entered as MusicXML (B♭, bar 1 = first sol
 ```
 
 Self-test without audio: `python -m lick4myhorn.selftest`.
+
+**iPhone sound.** Safari mutes Web Audio on the silent switch and suspends it after a call, lock or tab switch. Licksmith sets the audio session to "playback", plays a silent looping clip, and resumes the audio context on every tap and when the tab returns. If the phone is silent anyway, tap any button once more.
