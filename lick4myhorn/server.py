@@ -409,6 +409,12 @@ def create_app(root: Path) -> FastAPI:
         since = (datetime.now() - timedelta(days=max(1, min(days, 3650)))).strftime("%Y-%m-%d")
         return lib.db.routine_log(since)
 
+    @app.get("/api/export/licks.json")
+    async def export_licks():
+        data = json.dumps(lib.export_licks(), ensure_ascii=False, indent=1, default=str)
+        return Response(data, media_type="application/json", headers={
+            "Content-Disposition": f'attachment; filename="licksmith_licks_{datetime.now():%Y%m%d}.json"'})
+
     @app.get("/api/routine/export.csv")
     async def routine_export(days: int = 3650):
         import csv
