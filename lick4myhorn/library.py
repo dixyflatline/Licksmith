@@ -55,6 +55,31 @@ class Library:
         return self.db.settings()
 
     # ------------------------------------------------------------------ licks
+    def export_licks(self, archived: bool = True) -> dict:
+        """Every lick as plain JSON: metadata, chords and notes, the MusicXML, and its practice card and ratings."""
+        out = []
+        for r in self.db.q("SELECT l.*, c.fsrs, c.due, c.reps, c.lapses, c.stability, c.last_review, c.last_rating, "
+                           "c.introduced, c.chosen, c.scope, c.known, c.shelved_until FROM licks l "
+                           "LEFT JOIN cards c ON c.lick_id = l.id " + ("" if archived else "WHERE l.archived = 0 ") +
+                           "ORDER BY l.number"):
+            for k in ("tags", "auto_tags", "data", "fsrs", "scope", "known"):
+                if isinstance(r.get(k), str) and r[k]:
+                    try:
+                        r[k] = json.loads(r[k])
+                    except ValueError:
+                        pass
+            p = self.lib / "licks" / f"L{r['number']:04d}.musicxml" if r.get("number") else None
+            f = r.get("file")
+            path = (self.lib / f) if f and not Path(f).is_absolute() else (Path(f) if f else p)
+            for cand in (path, p):
+                if cand and cand.exists():
+                    r["musicxml"] = cand.read_text(encoding="utf-8", errors="replace")
+                    break
+            r["reviews"] = self.db.q("SELECT ts, rating, keys_done, trouble_keys, tempo, mode FROM reviews "
+                                     "WHERE lick_id=? ORDER BY ts", (r["id"],))
+            out.append(r)
+        return {"exported": datetime.now().isoformat(timespec="seconds"), "count": len(out), "licks": out}
+
     def lick(self, lick_id: int) -> dict:
         lk = self.db.lick(lick_id)
         if lk is None:
@@ -496,7 +521,7 @@ class Library:
         order = order or st["key_order"]
         seed = int(datetime.now().strftime("%Y%m%d")) + lick_id
         out = []
-        for pc in L.key_order(lk["tonic_pc"], order, st["my_steps"], seed):
+        for pc in L.key_order(lk["tonic_pc"], order, st["my_steps"], seed, lk.get("mode", "major")):
             plan = L.transposition_plan(lk, pc, st)
             out.append({"pc": pc, "label": plan["label"], "concert": plan["concert_key"], "fits": plan["fits"],
                         "octaves": plan["octaves"]})
@@ -609,7 +634,7 @@ class Library:
         return t
 
     def fit(self, title: str, gap_bars: int = 0, only_ids: list[int] | None = None,
-            pool: list[str] | None = None) -> dict:
+            pool: list[str] | None = None, variants: bool = True) -> dict:
         """pool: which licks may be used - "favorites" and/or "today" (today's exercise: due, new and
         already reviewed today). None or empty means all licks."""
         t = self.db.tune(title)
@@ -624,7 +649,7 @@ class Library:
                 td = srs.today(self.db, self.settings)
                 ok |= {r["id"] for r in td["due"]} | {r["id"] for r in td["new"]} | set(td["done_today"])
             rows = [r for r in rows if r["id"] in ok]
-        res = F.plan_tune(t, rows, self.settings, gap_bars=gap_bars, only_ids=set(only_ids) if only_ids else None)
+        res = F.plan_tune(t, rows, self.settings, gap_bars=gap_bars, only_ids=set(only_ids) if only_ids else None, variants=variants)
         res["tune"] = {k: t[k] for k in ("title", "composer", "style", "key", "ts", "bars")}
         return res
 

@@ -45,9 +45,24 @@ const Band = (() => {
   }
 
   class Engine {
+    /* iPhone: Safari mutes Web Audio when the ring/silent switch is on, and leaves the context "suspended" or
+       "interrupted" after a call, a lock or a tab switch; it only lets it resume inside a tap. */
+    _ios() {
+      try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) { /* older iOS */ }
+      if (!this.hush) {   // a silent looping <audio> puts the page in the "playback" audio category (ignores the mute switch)
+        const h = this.hush = document.createElement("audio");
+        h.loop = true; h.setAttribute("playsinline", ""); h.volume = 0.01;
+        h.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAABErAAABAAgAZGF0YQAAAAA=";
+      }
+      const p = this.hush.play(); if (p && p.catch) p.catch(() => {});
+    }
+
     init() {
-      if (this.ctx) { if (this.ctx.state === "suspended") this.ctx.resume(); return; }
+      this._ios();
+      if (this.ctx && this.ctx.state === "closed") this.ctx = null;
+      if (this.ctx) { if (this.ctx.state !== "running") this.ctx.resume().catch(() => {}); return; }
       const ctx = this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      ctx.onstatechange = () => { if (ctx.state === "interrupted") this.interrupted = true; };
       const comp = ctx.createDynamicsCompressor();
       comp.threshold.value = -14; comp.ratio.value = 3;
       this.master = ctx.createGain(); this.master.gain.value = 0.9;
@@ -170,7 +185,7 @@ const Band = (() => {
       this.e.init();
       this.stop(true);
       const ctx = this.e.ctx;
-      if (ctx.state !== "running") ctx.resume();
+      if (ctx.state !== "running") ctx.resume().catch(() => {});
       this.e.session();
       this.opts = opts;
       this.running = true;
@@ -404,7 +419,10 @@ const Band = (() => {
   const engine = new Engine();
   // create / resume the audio context inside a real click or key press (Safari requires this)
   const unlock = () => { try { engine.init(); } catch (e) { /* no audio */ } };
-  document.addEventListener("pointerdown", unlock, true);
-  document.addEventListener("keydown", unlock, true);
+  for (const ev of ["pointerdown", "touchend", "click", "keydown"]) document.addEventListener(ev, unlock, true);
+  // coming back to the tab (or the phone unlocking): the next tap resumes the context; also try right away
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && engine.ctx && engine.ctx.state !== "running") engine.ctx.resume().catch(() => {});
+  });
   return { engine, warp, Sequencer, parseChord, sequencer: new Sequencer(engine), rendered: { on: false } };
 })();
