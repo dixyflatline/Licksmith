@@ -210,7 +210,7 @@ button.listen { padding: 4px 9px; font-size: 13px; border-color: var(--line); co
 @media (max-width: 900px) { .al-bars { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .al-bar { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; min-width: 0; }
 .al-pad { visibility: hidden; }
-.al-bar.mismatch { border-color: #ff5d5d; background: rgba(255, 60, 60, .10); }
+.al-bar.mismatch { border-color: #4da3ff; background: rgba(77, 163, 255, .10); }
 .al-bar.locked { border-color: var(--brass-dim); }
 /* the bar that is playing: yellow, so it cannot be mistaken for a picked bar (red) */
 .al-bar.now { outline: 2px solid var(--brass); background: rgba(242, 186, 43, .12); }

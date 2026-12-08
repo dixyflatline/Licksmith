@@ -178,10 +178,10 @@ async function alignOpen(work, usable, opts = {}) {
       ctx.fillStyle = "rgba(210,35,27,.22)";
       ctx.fillRect(t2x(T[A.pick.a - 1]), H.ruler, (T[A.pick.b] - T[A.pick.a - 1]) * A.pps, HT - H.ruler);
     }
-    if (!hideLines) A.D.bars.forEach((b, i) => {   // red: the bass does not fit the chart there
+    if (!hideLines) A.D.bars.forEach((b, i) => {   // blue: the bass does not fit the chart there
       const p = A.match && A.match.res && A.match.res.bars[i];
       if (!(p ? p.ok === false : b.mismatch)) return;
-      ctx.fillStyle = "rgba(255,60,60,.28)";
+      ctx.fillStyle = "rgba(77,163,255,.28)";
       ctx.fillRect(t2x(T[i]), H.ruler, (T[i + 1] - T[i]) * A.pps, HT - H.ruler);
     });
     pitchLane(A.D.horn, LANES.horn);
@@ -521,7 +521,7 @@ async function alignOpen(work, usable, opts = {}) {
     try {
       const r = await api(`/api/align/${work}/chords/match`, { body: { title: m.title, segments: m.segments, apply: !!apply } });
       if (A.match !== m) return;
-      if (apply) { A.match = null; adopt(r.summary); matchPanel(); msg("Chords applied. Bars outlined in red don't fit the bass. ↶ Undo restores the old chords."); return; }
+      if (apply) { A.match = null; adopt(r.summary); matchPanel(); msg("Chords applied. Bars outlined in blue don't fit the bass. ↶ Undo restores the old chords."); return; }
       m.res = r.match; m.note = "";
     } catch (err) { m.res = null; m.note = err.message; }
     matchPanel(); draw();
@@ -543,7 +543,7 @@ async function alignOpen(work, usable, opts = {}) {
       <label>Chart <input id="alMTitle" value="${esc(m.title)}" style="width:220px"></label> <button id="alMRun">Match</button> <span class="muted">${esc(m.note || "")}</span>
       ${r ? `<ul style="margin:4px 0 6px 18px;max-height:90px;overflow:auto">${runs.map(x => `<li>Bars ${x.from}–${x.to}: chorus ${x.chorus}, chart bars ${x.first}–${x.last}</li>`).join("") || "<li>No bar matches this chart.</li>"}</ul>
       <div style="margin-bottom:6px">${bad.length ? `${bad.length} bar${bad.length === 1 ? "" : "s"} where the bass doesn't fit (click to go there): ` : "The bass fits every matched bar."}
-        ${bad.map(b => `<button class="ghost" data-bad="${b.n}" style="color:var(--red)" title="Chart bar ${b.chart_bar}: ${esc(b.chord)}">${b.n}</button>`).join("")}</div>` : ""}
+        ${bad.map(b => `<button class="ghost" data-bad="${b.n}" style="color:#4da3ff" title="Chart bar ${b.chart_bar}: ${esc(b.chord)}">${b.n}</button>`).join("")}</div>` : ""}
       <div style="margin-bottom:6px">Match by hand: bars <input id="alMFrom" type="number" min="1" max="${n}" style="width:60px"> to <input id="alMTo" type="number" min="1" max="${n}" style="width:60px">
         start at chart bar <input id="alMChart" type="number" min="0" value="1" style="width:56px" title="0: these bars are not part of the tune">
         <button id="alMSet">Set</button> ${m.segments.map(g => `<span class="muted">[${g.from}–${g.to} → ${g.chart_bar || "none"}]</span>`).join(" ")}
