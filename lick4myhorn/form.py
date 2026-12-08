@@ -124,7 +124,9 @@ def expand_sections(data: dict) -> list[Bar]:
             seq = [sec["vamp"]]
         else:
             seq = [["N.C."]]
+        where = sec.get("map") or []   # per bar [chorus, bar in chorus] or null: bars matched to a chart one by one
         for i in range(count):
             n += 1
-            bars.append(Bar(n, label, None, None, seq[i % len(seq)], transcribe, sec_feel))
+            ch, pos = (where[i] if i < len(where) and where[i] else (None, None))
+            bars.append(Bar(n, label, ch, pos, seq[i % len(seq)], transcribe, sec_feel))
     return bars

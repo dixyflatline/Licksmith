@@ -43,7 +43,9 @@ async function alignOpen(work, usable, opts = {}) {
           <option value="10">10 ms</option><option value="25" selected>25 ms</option><option value="50">50 ms</option><option value="100">100 ms</option>
           <option value="q">¼ beat</option><option value="beat">1 beat</option></select><button id="alNudgeR">▶</button></span>
         <button class="al-tl-only" id="alClearLines" title="Forget every bar line, detected or dragged by hand, so you can tap them from scratch. Your edited notes stay; Undo brings the lines back.">Clear bar lines</button>
-        <button class="al-tl-only" id="alTap" title="Play the recording and press Enter on beat 1 of every bar, from before the solo if you like. When you finish you say which tap is bar 1 of the form. Backspace undoes a tap, Space pauses or resumes, Esc finishes.">● Tap bar lines</button>
+        <button class="al-tl-only" id="alTap" title="Play the recording and press Enter on beat 1 of every bar, from before the solo if you like. ${D.bars_editable ? "Your taps become the bar lines; then press Match chorus." : "When you finish you say which tap is bar 1 of the form."} Backspace undoes a tap, Space pauses or resumes, Esc finishes.">● Tap bar lines</button>
+        ${D.bars_editable ? `<span class="al-btns al-tl-only"><button id="alAddLine" title="Add a bar line at the cursor">+ Line</button><button id="alDelLine" title="Remove the bar line nearest the cursor">− Line</button></span>
+        <button class="al-tl-only" id="alMatch" title="After the bar lines are right: match the chord chart to them and see which bars don't fit">Match chorus</button>` : ""}
         <button class="al-tl-only" id="alSetBeat1" title="First drag a bar line onto beat 1. Then press this: every bar line after it moves by the same amount, and the ones before it stay where they are.">Set beat one</button>
         <button id="alUndo" title="Undo (⌘Z)">↶</button><button id="alRedo" title="Redo (⇧⌘Z)">↷</button>
         <button class="al-tl-only" id="alExport">Export MusicXML</button>
@@ -56,7 +58,7 @@ async function alignOpen(work, usable, opts = {}) {
       <div class="small muted al-tl-only" style="margin-top:6px">
         <span style="color:#d9a441">■</span> horn notes &nbsp; <span style="color:#5a9bd0">■</span> bass notes &nbsp;
         Click a note on the timeline to hear it · click elsewhere to seek · Space = play/stop · Ctrl/⌘-scroll = zoom ·
-        drag a bar line onto beat 1, then "Set beat one" moves every later line with it (Shift-drag does it while dragging) · <b>● Tap bar lines</b>: play, press Enter on beat 1 of every bar, then say which tap starts the form · ◀ ▶ or Alt ← → move all the lines</div>
+        drag a bar line onto beat 1, then "Set beat one" moves every later line with it (Shift-drag does it while dragging) · <b>● Tap bar lines</b>: play, press Enter on beat 1 of every bar, ${D.bars_editable ? "then + Line / − Line fix single lines and Match chorus adds the chords" : "then say which tap starts the form"} · ◀ ▶ or Alt ← → move all the lines</div>
       <div id="alPick" class="al-pick-row al-tl-only"></div>
     </div>
     <h2>Bars</h2>
@@ -176,6 +178,12 @@ async function alignOpen(work, usable, opts = {}) {
       ctx.fillStyle = "rgba(210,35,27,.22)";
       ctx.fillRect(t2x(T[A.pick.a - 1]), H.ruler, (T[A.pick.b] - T[A.pick.a - 1]) * A.pps, HT - H.ruler);
     }
+    if (!hideLines) A.D.bars.forEach((b, i) => {   // red: the bass does not fit the chart there
+      const p = A.match && A.match.res && A.match.res.bars[i];
+      if (!(p ? p.ok === false : b.mismatch)) return;
+      ctx.fillStyle = "rgba(255,60,60,.28)";
+      ctx.fillRect(t2x(T[i]), H.ruler, (T[i + 1] - T[i]) * A.pps, HT - H.ruler);
+    });
     pitchLane(A.D.horn, LANES.horn);
     pitchLane(A.D.bass, LANES.bass);
     ctx.fillStyle = "#1b1e25"; ctx.fillRect(0, 0, W, H.ruler);
@@ -442,14 +450,13 @@ async function alignOpen(work, usable, opts = {}) {
 
   // ------------------------------------------------------------------ tap bar lines
   // Play the recording and press Enter on beat 1 of every bar, from wherever you like: before the solo to find the groove, through
-  // someone else's solo, and so on. The taps are independent of the form. When you finish you say which tap is bar 1 of the form
-  // (the first bar of the solo); the form's bar lines are then the taps from there on. All the taps are kept, so the lines outside
-  // the form stay on the timeline (dashed) for later.
+  // someone else's solo, and so on. For works from the Transcribe page the taps simply become the bar lines; a work whose
+  // form fixes the bar count asks which tap is bar 1 of it.
   const tapTotal = () => (A.tap || A.tapPending || {}).taps.length;
   const tapPrompt = () => msg(`Tapping from the cursor: press Enter on beat 1 of every bar (${tapTotal()} so far). Backspace undoes a tap · Space pauses or resumes · Esc finishes.`);
   function tapStart() {
     if (A.tap) { tapEnd(); return; }
-    A.tapPending = null; tapPanel();
+    A.tapPending = null; A.match = null; tapPanel();
     A.tap = { taps: [] };
     A.stopAt = null;   // a stop time left over from playing a bar or selection must not cut the tapping short
     const b = $("#alTap"); b.classList.add("primary"); b.textContent = "■ Stop tapping"; b.blur();
@@ -468,81 +475,105 @@ async function alignOpen(work, usable, opts = {}) {
     const b = $("#alTap"); if (b) { b.classList.remove("primary"); b.textContent = "● Tap bar lines"; }
     if (!keepPlaying) stopAll();
     if (k.taps.length < 2) { msg(k.taps.length ? "Tap at least two bar lines: nothing changed." : "No taps: the bar lines are unchanged."); draw(); return; }
+    if (A.D.bars_editable) {   // step 1 is only the bar lines; matching the chart is its own step
+      draw();
+      putLines(k.taps, `Set ${k.taps.length - 1} bars from your taps. Check the lines (drag, + Line, − Line), then press Match chorus. ↶ Undo brings the old ones back.`);
+      return;
+    }
     // the tap nearest the current first bar line is the best guess for bar 1 of the form
     let start = 0, bd = Infinity;
     k.taps.slice(0, -1).forEach((t, i) => { const d = Math.abs(t - A.times[0]); if (d < bd) { bd = d; start = i; } });
-    A.tapPending = { taps: k.taps, start, n: A.D.n, det: null, detMsg: "Matching the tapped bars to the chart…", manual: false };
+    A.tapPending = { taps: k.taps, start, n: A.D.n };
     tapPanel(); draw(); msg("");
-    tapDetect(A.tapPending);
-  }
-  // Which of the tapped bars start a chorus? The chart's chord progression is matched against the bass of every tapped bar
-  // (tolerating extra tag bars, odd bars and parts of the recording that are not the tune).
-  async function tapDetect(p) {
-    try {
-      const r = await api(`/api/align/${work}/chords/choruses`, { method: "POST", body: { title: A.D.tune || A.D.title, lines: p.taps } });
-      if (A.tapPending !== p) return;
-      p.det = r; p.detMsg = "";
-      const full = r.choruses.filter(c => c.complete), cnt = Math.max(1, Math.round(A.D.n / (A.D.chart_len || r.chart_bars)) || 1);
-      // default: the run of `cnt` complete choruses with the best match (the first one if they tie)
-      let bestI = 0, bestS = -1;
-      for (let i = 0; i + Math.min(cnt, full.length) <= full.length; i++) {
-        const sc = full.slice(i, i + cnt).reduce((a, c) => a + (c.score || 0), 0);
-        if (sc > bestS + 1e-9) { bestS = sc; bestI = i; }
-      }
-      p.from = full.length ? full[bestI].n : 1; p.count = Math.min(cnt, Math.max(1, full.length)); p.tag = r.tag;
-      if (!full.length) { p.det = null; p.detMsg = "No complete chorus of the chart found in these taps: choose bar 1 by hand."; }
-      autoPreview(p);
-    } catch (err) { if (A.tapPending === p) { p.det = null; p.detMsg = `Could not match the chart (${err.message}): choose bar 1 by hand.`; } }
-    tapPanel(); draw();
-  }
-  // the gold preview follows the chosen choruses
-  function autoPreview(p) {
-    const r = p.det, c = r.choruses.find(x => x.n === p.from); if (!c) return;
-    p.start = c.start - 1; p.n = (r.chart_bars + p.tag) * p.count;
   }
   const fmtT = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
-  function autoPanel(el, p) {
-    const r = p.det, N = p.taps.length, nb = c => `${c.chart}${c.tag ? ` + ${c.tag} tag` : ""}`;
-    const full = r.choruses.filter(c => c.complete);
-    const opts = k => full.map(c => `<option value="${c.n}" ${c.n === k ? "selected" : ""}>${c.n}</option>`).join("");
-    el.innerHTML = `<div class="small">
-      <b>Matched your ${N} taps to ${esc(r.title)}</b> (${r.key ? "key of " + esc(r.key) + ", " : ""}${r.chart_bars}-bar chart). Choruses found:
-      <ul style="margin:4px 0 6px 18px">${r.choruses.map(c => `<li>Chorus ${c.n}: taps ${c.start}–${c.end}, ${fmtT(p.taps[c.start - 1])} to ${fmtT(p.taps[Math.min(c.end, N - 1)])}, ${nb(c)} bars, ${c.score == null ? "" : Math.round(c.score * 100) + "% of the bass matches"}${c.complete ? "" : " (partial)"}</li>`).join("")}</ul>
-      Transcribe chorus <select id="alChFrom">${opts(p.from)}</select> for <input id="alChCount" type="number" min="1" max="${full.length}" value="${p.count}" style="width:52px"> chorus(es), each with
-      <input id="alChTag" type="number" min="0" max="32" value="${p.tag}" style="width:52px"> tag bars after the chart.
-      <span id="alTapNote" class="muted"></span>
-      <label class="small" title="Off: only the bars you chose are kept. On: all your taps stay on the timeline, the others dashed."><input type="checkbox" id="alTapKeep"> keep the taps outside (dashed)</label>
-      <button class="primary" id="alTapApply">Apply</button> <button class="ghost" id="alTapHand">Choose bar 1 by hand</button> <button class="ghost" id="alTapCancel">Cancel</button></div>`;
-    const read = () => {
-      p.from = +$("#alChFrom").value; p.count = Math.max(1, Math.min(full.length, +$("#alChCount").value || 1)); p.tag = Math.max(0, +$("#alChTag").value || 0);
-      autoPreview(p);
-      const have = N - p.start - 1, odd = full.filter(c => c.n >= p.from && c.n < p.from + p.count && c.tag !== p.tag).length;
-      $("#alTapNote").textContent = (have < p.n ? `Only ${have} of the ${p.n} bars are tapped: the rest continue at the last bar length. ` : "")
-        + (odd ? `${odd} of these choruses had a different tag length, so their bar lines may be off there: fix them by hand.` : "");
-      draw();
-    };
-    ["alChFrom", "alChCount", "alChTag"].forEach(id => $("#" + id).oninput = read);
-    read();
-    $("#alTapHand").onclick = () => { p.manual = true; p.start = Math.max(0, p.start); p.n = A.D.n; tapPanel(); draw(); };
-    $("#alTapCancel").onclick = () => { A.tapPending = null; tapPanel(); draw(); msg("Tapping cancelled: the bar lines are unchanged."); };
-    $("#alTapApply").onclick = async () => {
-      msg("Re-quantizing…");
-      try {
-        const keep = $("#alTapKeep").checked, lines = keep ? p.taps : p.taps.slice(p.start, p.start + p.n + 1), start = keep ? p.start : 0;
-        const r2 = await api(`/api/align/${work}/chords/apply-choruses`, { method: "POST", body: { title: A.D.tune || A.D.title, transpose: p.det.transpose, lines, start, count: p.count, tag: p.tag } });
-        A.D = r2; A.times = r2.times.slice(); A.tapPending = null; tapPanel(); renderBars(); draw();
-        msg(`Set ${p.count} chorus${p.count === 1 ? "" : "es"} of ${r2.chart_len} bars starting at tap ${p.start + 1}. ↶ Undo restores the old bar lines (the chords come from the chart). Use ◀ ▶ to nudge if you tapped a little late.`);
-      } catch (err) { msg(err.message, true); }
-    };
+
+  // ------------------------------------------------------------------ step 1: add or remove single bar lines
+  // everything that points at bar numbers is redrawn after the number of bars changes
+  function adopt(r) {
+    A.D = r; A.times = r.times.slice(); A.sel = null; A.pick = null; A.cur = null;
+    if ($("#alPick")) $("#alPick").innerHTML = "";
+    $("#alBars").innerHTML = ""; renderBars(); draw();
   }
+  async function putLines(lines, done) {
+    anchorBtn(null); msg("Re-quantizing…");
+    try {
+      adopt(await api(`/api/align/${work}/barlines`, { method: "PUT", body: { lines } }));
+      msg(done);
+      if (A.match) { A.match.segments = []; runMatch(); }   // bar numbers moved: match again
+    } catch (err) { msg(err.message, true); }
+  }
+  function addLine() {
+    const t = audio.currentTime;
+    if (A.times.some(x => Math.abs(x - t) < 0.3)) { msg("There is already a bar line within 0.3 s of the cursor.", true); return; }
+    putLines([...A.times, t].sort((a, b) => a - b), `Bar line added at ${fmtT(t)}.`);
+  }
+  function removeLine() {
+    const t = audio.currentTime;
+    let i = 0; A.times.forEach((x, j) => { if (Math.abs(x - t) < Math.abs(A.times[i] - t)) i = j; });
+    putLines(A.times.filter((x, j) => j !== i), `Removed the bar line at ${fmtT(A.times[i])}.`);
+  }
+
+  // ------------------------------------------------------------------ step 2: match the chart to the bars
+  async function runMatch(apply) {
+    const m = A.match; if (!m) return;
+    m.note = "Matching…"; matchPanel();
+    try {
+      const r = await api(`/api/align/${work}/chords/match`, { body: { title: m.title, segments: m.segments, apply: !!apply } });
+      if (A.match !== m) return;
+      if (apply) { A.match = null; adopt(r.summary); matchPanel(); msg("Chords applied. Bars outlined in red don't fit the bass. ↶ Undo restores the old chords."); return; }
+      m.res = r.match; m.note = "";
+    } catch (err) { m.res = null; m.note = err.message; }
+    matchPanel(); draw();
+  }
+  function matchPanel() {
+    const el = $("#alTapPanel"); if (!el) return;
+    const m = A.match;
+    if (!m) { el.style.display = "none"; el.innerHTML = ""; draw(); return; }
+    el.style.display = "";
+    const r = m.res, n = A.D.n, bad = r ? r.bars.filter(b => b.ok === false) : [];
+    // runs of consecutive chart bars, so partial choruses read at a glance
+    const runs = [];
+    (r ? r.bars : []).forEach(b => {
+      const x = runs[runs.length - 1];
+      if (b.chart_bar && x && x.chorus === b.chorus && b.chart_bar === x.last + 1) { x.to = b.n; x.last = b.chart_bar; }
+      else if (b.chart_bar) runs.push({ from: b.n, to: b.n, chorus: b.chorus, first: b.chart_bar, last: b.chart_bar });
+    });
+    el.innerHTML = `<div class="small">
+      <label>Chart <input id="alMTitle" value="${esc(m.title)}" style="width:220px"></label> <button id="alMRun">Match</button> <span class="muted">${esc(m.note || "")}</span>
+      ${r ? `<ul style="margin:4px 0 6px 18px;max-height:90px;overflow:auto">${runs.map(x => `<li>Bars ${x.from}–${x.to}: chorus ${x.chorus}, chart bars ${x.first}–${x.last}</li>`).join("") || "<li>No bar matches this chart.</li>"}</ul>
+      <div style="margin-bottom:6px">${bad.length ? `${bad.length} bar${bad.length === 1 ? "" : "s"} where the bass doesn't fit (click to go there): ` : "The bass fits every matched bar."}
+        ${bad.map(b => `<button class="ghost" data-bad="${b.n}" style="color:var(--red)" title="Chart bar ${b.chart_bar}: ${esc(b.chord)}">${b.n}</button>`).join("")}</div>` : ""}
+      <div style="margin-bottom:6px">Match by hand: bars <input id="alMFrom" type="number" min="1" max="${n}" style="width:60px"> to <input id="alMTo" type="number" min="1" max="${n}" style="width:60px">
+        start at chart bar <input id="alMChart" type="number" min="0" value="1" style="width:56px" title="0: these bars are not part of the tune">
+        <button id="alMSet">Set</button> ${m.segments.map(g => `<span class="muted">[${g.from}–${g.to} → ${g.chart_bar || "none"}]</span>`).join(" ")}
+        ${m.segments.length ? `<button class="ghost" id="alMClear">Clear</button>` : ""}</div>
+      <button class="primary" id="alMApply" ${r ? "" : "disabled"}>Apply chords</button> <button class="ghost" id="alMClose">Close</button></div>`;
+    const retitle = () => { m.title = $("#alMTitle").value.trim(); };
+    $("#alMTitle").onchange = retitle;
+    $("#alMRun").onclick = () => { retitle(); runMatch(); };
+    $("#alMSet").onclick = () => {
+      const from = +$("#alMFrom").value, to = +$("#alMTo").value || n, chart_bar = +$("#alMChart").value;
+      if (!from) { m.note = "Say which bar to start from."; matchPanel(); return; }
+      m.segments.push({ from, to, chart_bar }); runMatch();
+    };
+    if ($("#alMClear")) $("#alMClear").onclick = () => { m.segments = []; runMatch(); };
+    $("#alMApply").onclick = () => runMatch(true);
+    $("#alMClose").onclick = () => { A.match = null; matchPanel(); };
+    $$("[data-bad]", el).forEach(b => b.onclick = () => {
+      const i = +b.dataset.bad - 1;
+      audio.currentTime = A.times[i];
+      $("#alTl").scrollLeft = Math.max(0, A.times[i] * A.pps - 100); draw();
+    });
+  }
+
   function tapPanel() {
     const el = $("#alTapPanel"); if (!el) return;
     const p = A.tapPending;
     if (!p) { el.style.display = "none"; el.innerHTML = ""; return; }
     el.style.display = "";
-    if (p.det && !p.manual) { autoPanel(el, p); return; }
     const N = p.taps.length, n = A.D.n;
-    el.innerHTML = `<div class="small">${p.detMsg ? `<div class="muted" style="margin-bottom:4px">${esc(p.detMsg)}</div>` : ""}<b>You tapped ${N} bar lines</b> (${fmtT(p.taps[0])} to ${fmtT(p.taps[N - 1])}).
+    el.innerHTML = `<div class="small"><b>You tapped ${N} bar lines</b> (${fmtT(p.taps[0])} to ${fmtT(p.taps[N - 1])}).
       Bar 1 of this song's form, the first bar of the solo, is tap # <input id="alTapStart" type="number" min="1" max="${N - 1}" value="${p.start + 1}" style="width:64px">.
       <span id="alTapNote" class="muted"></span>
       <label class="small" title="Off: only the form's bars are kept and the other taps are dropped. On: the other taps stay on the timeline as dashed blue lines, for another solo later."><input type="checkbox" id="alTapKeep"> keep the taps outside the form (dashed)</label>
@@ -567,6 +598,16 @@ async function alignOpen(work, usable, opts = {}) {
     };
   }
   $("#alTap").onclick = tapStart;
+  if ($("#alAddLine")) {
+    $("#alAddLine").onclick = e => { e.currentTarget.blur(); addLine(); };
+    $("#alDelLine").onclick = e => { e.currentTarget.blur(); removeLine(); };
+    $("#alMatch").onclick = e => {
+      e.currentTarget.blur();
+      if (A.tap) tapEnd();
+      A.match = { title: A.D.tune || A.D.title, segments: [], res: null };
+      runMatch();
+    };
+  }
 
   // MuseScore-style keys. Needs a selected note (click one). ↑↓ semitone, ⌘↑↓ octave, Alt+↑↓ scale step,
   // A–G note name, 1 2 4 8 6 = whole/half/quarter/eighth/sixteenth, . dotted, ⌘3 triplet, T tie to the next note, Delete = rest, ←→ move.
@@ -1034,10 +1075,12 @@ async function alignOpen(work, usable, opts = {}) {
   function renderBars() {
     if (typeof paintSave === "function") paintSave();
     const box = $("#alBars");
+    $$(".al-bar", box).forEach(e => { if (+e.dataset.n > A.D.bars.length) e.remove(); });
     A.D.bars.forEach(b => {
       let el = $(`.al-bar[data-n="${b.n}"]`, box);
       if (!el) { el = document.createElement("div"); el.className = "al-bar"; el.dataset.n = b.n; box.appendChild(el); }
-      const sig = b.abc + "|" + b.locked + "|" + b.chords.join(",") + "|" + (b.issues || []).length;
+      el.classList.toggle("mismatch", !!b.mismatch);
+      const sig = b.abc + "|" + b.locked + "|" + b.chords.join(",") + "|" + (b.issues || []).length + "|" + b.chorus + "." + b.bar_in_chorus;
       if (el.dataset.sig !== sig) { el.dataset.sig = sig; paintBar(b, el); }
     });
     padBars();

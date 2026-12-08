@@ -296,10 +296,16 @@ def create_app(root: Path) -> FastAPI:
     async def align_choruses(work: str, body: dict = Body(...)):
         return _guard(_aw(work).find_choruses, body["title"], _charts(), body["lines"])
 
-    @app.post("/api/align/{work}/chords/apply-choruses")
-    async def align_apply_choruses(work: str, body: dict = Body(...)):
+    @app.post("/api/align/{work}/chords/match")
+    async def align_match(work: str, body: dict = Body(...)):
         w = _aw(work)
-        _guard(w.apply_choruses, body["title"], _charts(), int(body["transpose"]), body["lines"], int(body["start"]), int(body["count"]), int(body.get("tag", 0)))
+        res = _guard(w.match_chorus, body["title"], _charts(), body.get("segments"), bool(body.get("apply")))
+        return {"match": res, "summary": w.summary() if body.get("apply") else None}
+
+    @app.put("/api/align/{work}/barlines")
+    async def align_barlines(work: str, body: dict = Body(...)):
+        w = _aw(work)
+        _guard(w.set_barlines, body["lines"])
         return w.summary()
 
     @app.post("/api/align/{work}/chords/preview")

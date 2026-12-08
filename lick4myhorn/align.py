@@ -102,7 +102,33 @@ class AlignWork:
     def _snap(self) -> dict:
         return json.loads(json.dumps({"bar_times": self.state["bar_times"], "bars": self.state["bars"],
                                       "tap_lines": self.state.get("tap_lines"), "tap_start": self.state.get("tap_start"),
-                                      "lines_cleared": bool(self.state.get("lines_cleared"))}))
+                                      "lines_cleared": bool(self.state.get("lines_cleared")),
+                                      "form": {k: self.form.data.get(k) for k in _FORM_KEYS}}))
+
+    def _restore(self, snap: dict) -> None:
+        snap = json.loads(json.dumps(snap))
+        form = snap.pop("form", None)
+        self.state.update(snap)
+        if form and form != {k: self.form.data.get(k) for k in _FORM_KEYS}:
+            self._write_form(form)
+        self._auto_cache = None
+
+    def _write_form(self, changes: dict) -> None:
+        """Change keys of form.json (None removes one) and re-read the bars."""
+        path = self.dir / "form.json"
+        data = json.loads(path.read_text())
+        for k, v in changes.items():
+            if v is None:
+                data.pop(k, None)
+            else:
+                data[k] = v
+        path.write_text(json.dumps(data, indent=2))
+        self.form = load_form(path, None)
+        self.free = bool(self.form.data.get("free_form")) and not self.form.data.get("chorus_source")
+        self.bars = self.form.transcribed_bars()
+        self.n = len(self.bars)
+        self.first_global = self.bars[0].number
+        self._auto_cache = None
 
     # -- the confirmed version: everything you do is kept as you go, but "Save" marks a version as final and
     #    "Revert" goes back to it, so later changes can be confirmed or thrown away.
@@ -110,6 +136,12 @@ class AlignWork:
         if "saved" not in self.state:   # works from before this existed start with what they have now as the saved version
             self.state["saved"] = self._snap()
             self.save()   # remember the starting point, so a restart does not make the edits look saved
+        elif "form" not in self.state["saved"]:   # saved before the chords were part of a version
+            if len(self.state["saved"].get("bar_times") or []) == self.n + 1:
+                self.state["saved"]["form"] = self._snap()["form"]
+            else:   # it no longer fits the bars of this work: start over from what is here now
+                self.state["saved"] = self._snap()
+            self.save()
         return self.state["saved"]
 
     def dirty(self) -> bool:
@@ -125,8 +157,7 @@ class AlignWork:
         if self._snap() == snap:
             return
         self._push()
-        self.state.update(json.loads(json.dumps(snap)))
-        self._auto_cache = None
+        self._restore(snap)
         self.save()
 
     def clear_lines(self) -> None:
@@ -140,6 +171,7 @@ class AlignWork:
 
     def _push(self) -> None:
         """Remember the bar lines and your bar edits before a change (⌘Z)."""
+        self._saved()
         self._undo.append(self._snap())
         del self._undo[:-200]
         self._redo.clear()
@@ -148,8 +180,7 @@ class AlignWork:
         if not self._undo:
             return False
         self._redo.append(self._snap())
-        self.state.update(self._undo.pop())
-        self._auto_cache = None
+        self._restore(self._undo.pop())
         self.save()
         return True
 
@@ -157,8 +188,7 @@ class AlignWork:
         if not self._redo:
             return False
         self._undo.append(self._snap())
-        self.state.update(self._redo.pop())
-        self._auto_cache = None
+        self._restore(self._redo.pop())
         self.save()
         return True
 
@@ -271,6 +301,40 @@ class AlignWork:
         self._auto_cache = None
         self.save()
 
+    def set_barlines(self, lines: list[float]) -> None:
+        """Replace all the bar lines, any number of them (tapping, adding or removing one). Bars whose two lines stay put keep
+        their chords and your note edits; the others start empty until the chorus is matched again."""
+        if not self.form.data.get("free_form"):
+            raise ValueError("The number of bars of this work is fixed by its form")
+        t = [round(float(x), 4) for x in lines]
+        if len(t) < 2:
+            raise ValueError("A recording needs at least two bar lines")
+        if len(t) > 2001:
+            raise ValueError("Too many bar lines")
+        if any(b - a < 0.3 for a, b in zip(t, t[1:])):
+            raise ValueError("Bar lines must stay in order and at least 0.3 s apart")
+        self._push()
+        old = self.state["bar_times"]
+        same = {}   # new bar index -> old bar index
+        for i in range(len(t) - 1):
+            for j in range(len(old) - 1):
+                if abs(old[j] - t[i]) < 0.05 and abs(old[j + 1] - t[i + 1]) < 0.05:
+                    same[i] = j
+        chords = [self.bars[same[i]].chords if i in same else ["N.C."] for i in range(len(t) - 1)]
+        where = [[self.bars[same[i]].chorus, self.bars[same[i]].bar_in_chorus]
+                 if i in same and self.bars[same[i]].chorus else None for i in range(len(t) - 1)]
+        edits = {str(i + 1): self.state["bars"][str(j + 1)] for i, j in same.items() if str(j + 1) in self.state["bars"]}
+        self._set_bars(chords, where)
+        self.state["bar_times"], self.state["bars"] = t, edits
+        for k in ("tap_lines", "tap_start", "lines_cleared"):
+            self.state.pop(k, None)
+        self.save()
+
+    def _set_bars(self, chords: list, where: list, **changes) -> None:
+        label = next((x.get("label") for x in self.form.data.get("sections", []) if x.get("transcribe")), "transcription")
+        sec = {"label": label, "transcribe": True, "bars": len(chords), "chords": chords, "map": where}
+        self._write_form({"sections": [sec], "chart_offset": None, **changes})
+
     def _grid(self) -> np.ndarray:
         """Beat times for every bar of the form, from your bar lines (extended with the nearest bar length)."""
         times = self.state["bar_times"]
@@ -329,6 +393,8 @@ class AlignWork:
 
     def bars_view(self) -> list[dict]:
         auto = self.auto_abc()
+        matched = bool(self.form.data.get("free_form") and self.form.data.get("chorus_source"))
+        bass = self._bass_by_bar() if matched else None
         out = []
         for i, b in enumerate(self.bars):
             st = self.state["bars"].get(str(i + 1))
@@ -336,7 +402,8 @@ class AlignWork:
             abc = st["abc"] if locked else auto[i]
             out.append({"n": i + 1, "global": b.number, "chorus": b.chorus, "bar_in_chorus": b.bar_in_chorus,
                         "t0": self.state["bar_times"][i], "t1": self.state["bar_times"][i + 1],
-                        "locked": locked, "abc": abc, "chords": [] if self.free else _written_chords(b.chords, self.instrument),
+                        "locked": locked, "abc": abc, "chords": [] if self.free or b.chords == ["N.C."] else _written_chords(b.chords, self.instrument),
+                        "mismatch": bool(matched and b.chorus and _bass_fits(bass[i], b.chords) is False),
                         **self.bar_info(abc)})
         return out
 
@@ -681,43 +748,52 @@ class AlignWork:
                 "score": round(c["hits"] / c["counted"], 2) if c["counted"] else None, "complete": c["chart"] >= L_ - 2}
                for k, c in enumerate(choruses) if c["chart"] >= 4]
         tags = sorted(c["tag"] for c in out if c["complete"])
-        return {"title": chart["title"], "chart_bars": L_, "transpose": tr, "key": _name_pc((base_pc + tr) % 12, flats) if base_pc is not None else None,
+        return {"path": path, "title": chart["title"], "chart_bars": L_, "transpose": tr, "key": _name_pc((base_pc + tr) % 12, flats) if base_pc is not None else None,
                 "expected": exp is not None and tr == exp, "tapped_bars": M, "choruses": out,
                 "tag": tags[len(tags) // 2] if tags else 0}
 
-    def apply_choruses(self, title: str, charts_json: Path, transpose: int, lines: list[float], start: int, count: int, tag: int) -> None:
-        """Make the form `count` choruses of the chart (plus `tag` extra bars of its last chord after each), beginning at the tapped
-        line `start`, and set the bar lines from your taps."""
+    def match_chorus(self, title: str, charts_json: Path, segments: list[dict] | None = None, apply: bool = False) -> dict:
+        """Which chart bar is each of your bars? Found from the bass; `segments` ({from, to, chart_bar}) say it by hand for a
+        stretch of bars (chart_bar 0: not part of the tune), so part of a chorus can be matched on its own. Bars where the
+        bass disagrees with the chart are flagged. Nothing is written unless `apply`; bar lines never move."""
+        found = self.find_choruses(title, charts_json, self.state["bar_times"])
         chart = _chart(title, charts_json)
-        bars = chart["bars"]
+        L_, tr = found["chart_bars"], found["transpose"]
         flats = _prefers_flats_key(self.form.data.get("key"))
-        chorus = [[_transpose_plain(c, int(transpose), flats) for c in bar] for bar in bars]
-        chorus += [list(chorus[-1]) for _ in range(max(0, int(tag)))]
-        if not 1 <= int(count) <= 40:
-            raise ValueError("Choruses must be between 1 and 40")
-        path = self.dir / "form.json"
-        data = json.loads(path.read_text())
-        data.setdefault("chorus_before_ireal", data.get("chorus"))
-        data["chorus"] = chorus
-        done = False
-        for sec in data.get("sections", []):
-            if sec.get("transcribe") and not done:
-                for k in ("chords", "bars", "loop_chorus", "repeat_last", "vamp"):
-                    sec.pop(k, None)
-                sec["choruses"] = int(count)
-                done = True
-        if not done:
-            data["sections"] = [{"label": "solo", "choruses": int(count), "transcribe": True}]
-        data["chart_offset"] = 0
-        data["chorus_source"] = f"iReal Pro: {chart['title']} (shifted {int(transpose)} semitones" + (f", plus {int(tag)} tag bars" if int(tag) else "") + "), matched to your bar lines"
-        path.write_text(json.dumps(data, indent=2))
-        self.form = load_form(path, None)
-        self.free = False
-        self.bars = self.form.transcribed_bars()
-        self.n = len(self.bars)
-        self._auto_cache = None
-        self.state["bar_times"] = self._initial_times()   # a placeholder of the right length; the taps replace it just below
-        self.set_tap_lines(lines, start)
+        chorus = [[_transpose_plain(c, tr, flats) for c in bar] for bar in chart["bars"]]
+        n = self.n
+        # chart position of every bar: 0..L-1, L for a tag bar on the last chord, None for outside the tune
+        pos = [None if st > L_ else st for st in found["path"]][:n]
+        forced = set()
+        for g in segments or []:
+            a, z, k = int(g["from"]), int(g["to"]), int(g["chart_bar"])
+            if not (1 <= a <= z <= n and 0 <= k <= L_):
+                raise ValueError(f"Choose bars 1 to {n} and a chart bar 1 to {L_}")
+            for i in range(a - 1, z):
+                pos[i] = None if k == 0 else (k - 1 + i - (a - 1)) % L_
+                if pos[i] == 0:
+                    forced.add(i)
+        bass = self._bass_by_bar()
+        chords, where, out, count, last = [], [], [], 0, None
+        for i, p in enumerate(pos):
+            if p is None:
+                chords.append(["N.C."]); where.append(None)
+                out.append({"n": i + 1, "chorus": None, "chart_bar": None, "chord": None, "ok": None})
+                continue
+            if last is None or p < last - L_ // 2 or i in forced:
+                count += 1
+            last = p
+            c = chorus[min(p, L_ - 1)]
+            chords.append(c); where.append([count, p + 1])
+            out.append({"n": i + 1, "chorus": count, "chart_bar": p + 1, "chord": " ".join(c), "ok": _bass_fits(bass[i], c)})
+        if apply:
+            self._push()
+            self._set_bars(chords, where, chorus=chorus, chorus_before_ireal=self.form.data.get("chorus_before_ireal") or self.form.data.get("chorus"),
+                           chorus_source=f"iReal Pro: {chart['title']} (shifted {tr} semitones), matched to your bar lines")
+            for k, st in self.state["bars"].items():   # edited bars carry their chord symbols inside the ABC
+                st["abc"] = _swap_chords(st["abc"], _written_chords(self.bars[int(k) - 1].chords, self.instrument))
+            self.save()
+        return {"title": chart["title"], "chart_bars": L_, "key": found["key"], "bars": out}
 
     def preview_chart(self, title: str, charts_json: Path, transpose: int | None = None, rotation: int = 0) -> dict:
         """The chart's chords in the chosen key, starting at the chosen chart bar, without changing anything."""
@@ -790,6 +866,17 @@ class AlignWork:
         sc.insert(0, __import__("music21").metadata.Metadata(title=self.form.data.get("title", self.name),
                                                              composer=self.form.data.get("artist", "")))
         return L.write_xml(L.for_display(sc, True), out)
+
+
+_FORM_KEYS = ("sections", "chorus", "chorus_source", "chorus_before_ireal", "chart_offset")
+
+
+def _bass_fits(heard: dict, chords: list[str]) -> bool | None:
+    """Does the bass of a bar agree with its chords? None when there is no bass to judge by."""
+    if not heard:
+        return None
+    roots = {pc for c in chords for pc in _chord_root_pcs(c)}
+    return max(heard, key=heard.get) in roots or sum(heard.get(r, 0) for r in roots) >= 0.4 * sum(heard.values())
 
 
 _NAMES_FLAT = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
