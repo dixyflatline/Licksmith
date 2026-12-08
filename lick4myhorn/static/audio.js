@@ -44,10 +44,35 @@ const Band = (() => {
     return Math.abs(f - 0.5) < 1e-3 ? b + swing : q;
   }
 
+  // one second of silence (8 kHz, 8-bit mono). It must hold real samples: looping an empty clip makes Chrome spin the CPU.
+  function silentWav() {
+    const n = 8000, b = new Uint8Array(44 + n).fill(128, 44), v = new DataView(b.buffer);
+    const text = (at, t) => [...t].forEach((c, i) => { b[at + i] = c.charCodeAt(0); });
+    text(0, "RIFF"); v.setUint32(4, 36 + n, true); text(8, "WAVEfmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, n, true); v.setUint32(28, n, true);
+    v.setUint16(32, 1, true); v.setUint16(34, 8, true); text(36, "data"); v.setUint32(40, n, true);
+    return new Blob([b], { type: "audio/wav" });
+  }
+
   class Engine {
+    /* iPhone: Safari mutes Web Audio when the ring/silent switch is on, and leaves the context "suspended" or
+       "interrupted" after a call, a lock or a tab switch; it only lets it resume inside a tap. */
+    _ios() {
+      try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) { /* older iOS */ }
+      if (!this.hush) {   // a silent looping <audio> puts the page in the "playback" audio category (ignores the mute switch)
+        const h = this.hush = document.createElement("audio");
+        h.loop = true; h.setAttribute("playsinline", ""); h.volume = 0.01;
+        h.src = URL.createObjectURL(silentWav());
+      }
+      const p = this.hush.play(); if (p && p.catch) p.catch(() => {});
+    }
+
     init() {
-      if (this.ctx) { if (this.ctx.state === "suspended") this.ctx.resume(); return; }
+      this._ios();
+      if (this.ctx && this.ctx.state === "closed") this.ctx = null;
+      if (this.ctx) { if (this.ctx.state !== "running") this.ctx.resume().catch(() => {}); return; }
       const ctx = this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      ctx.onstatechange = () => { if (ctx.state === "interrupted") this.interrupted = true; };
       const comp = ctx.createDynamicsCompressor();
       comp.threshold.value = -14; comp.ratio.value = 3;
       this.master = ctx.createGain(); this.master.gain.value = 0.9;
@@ -170,7 +195,7 @@ const Band = (() => {
       this.e.init();
       this.stop(true);
       const ctx = this.e.ctx;
-      if (ctx.state !== "running") ctx.resume();
+      if (ctx.state !== "running") ctx.resume().catch(() => {});
       this.e.session();
       this.opts = opts;
       this.running = true;
@@ -404,7 +429,10 @@ const Band = (() => {
   const engine = new Engine();
   // create / resume the audio context inside a real click or key press (Safari requires this)
   const unlock = () => { try { engine.init(); } catch (e) { /* no audio */ } };
-  document.addEventListener("pointerdown", unlock, true);
-  document.addEventListener("keydown", unlock, true);
+  for (const ev of ["pointerdown", "touchend", "click", "keydown"]) document.addEventListener(ev, unlock, true);
+  // coming back to the tab (or the phone unlocking): the next tap resumes the context; also try right away
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && engine.ctx && engine.ctx.state !== "running") engine.ctx.resume().catch(() => {});
+  });
   return { engine, warp, Sequencer, parseChord, sequencer: new Sequencer(engine), rendered: { on: false } };
 })();

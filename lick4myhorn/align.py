@@ -16,6 +16,7 @@ Bars are numbered 1..N *inside the transcribed section* (bar 1 = first bar of th
 from __future__ import annotations
 
 import json
+import time
 import re
 from fractions import Fraction as F
 from pathlib import Path
@@ -95,13 +96,82 @@ class AlignWork:
         st.setdefault("bars", {})
         if len(st.get("bar_times") or []) != self.n + 1:
             st["bar_times"] = self._initial_times()
+            st.pop("tap_lines", None); st.pop("tap_start", None); st.pop("lines_cleared", None)
         return st
 
     def _snap(self) -> dict:
-        return json.loads(json.dumps({"bar_times": self.state["bar_times"], "bars": self.state["bars"]}))
+        return json.loads(json.dumps({"bar_times": self.state["bar_times"], "bars": self.state["bars"],
+                                      "tap_lines": self.state.get("tap_lines"), "tap_start": self.state.get("tap_start"),
+                                      "lines_cleared": bool(self.state.get("lines_cleared")),
+                                      "form": {k: self.form.data.get(k) for k in _FORM_KEYS}}))
+
+    def _restore(self, snap: dict) -> None:
+        snap = json.loads(json.dumps(snap))
+        form = snap.pop("form", None)
+        self.state.update(snap)
+        if form and form != {k: self.form.data.get(k) for k in _FORM_KEYS}:
+            self._write_form(form)
+        self._auto_cache = None
+
+    def _write_form(self, changes: dict) -> None:
+        """Change keys of form.json (None removes one) and re-read the bars."""
+        path = self.dir / "form.json"
+        data = json.loads(path.read_text())
+        for k, v in changes.items():
+            if v is None:
+                data.pop(k, None)
+            else:
+                data[k] = v
+        path.write_text(json.dumps(data, indent=2))
+        self.form = load_form(path, None)
+        self.free = bool(self.form.data.get("free_form")) and not self.form.data.get("chorus_source")
+        self.bars = self.form.transcribed_bars()
+        self.n = len(self.bars)
+        self.first_global = self.bars[0].number
+        self._auto_cache = None
+
+    # -- the confirmed version: everything you do is kept as you go, but "Save" marks a version as final and
+    #    "Revert" goes back to it, so later changes can be confirmed or thrown away.
+    def _saved(self) -> dict:
+        if "saved" not in self.state:   # works from before this existed start with what they have now as the saved version
+            self.state["saved"] = self._snap()
+            self.save()   # remember the starting point, so a restart does not make the edits look saved
+        elif "form" not in self.state["saved"]:   # saved before the chords were part of a version
+            if len(self.state["saved"].get("bar_times") or []) == self.n + 1:
+                self.state["saved"]["form"] = self._snap()["form"]
+            else:   # it no longer fits the bars of this work: start over from what is here now
+                self.state["saved"] = self._snap()
+            self.save()
+        return self.state["saved"]
+
+    def dirty(self) -> bool:
+        return self._snap() != self._saved()
+
+    def save_version(self) -> None:
+        self.state["saved"] = self._snap()
+        self.state["saved_at"] = time.time()
+        self.save()
+
+    def revert_to_saved(self) -> None:
+        snap = self._saved()
+        if self._snap() == snap:
+            return
+        self._push()
+        self._restore(snap)
+        self.save()
+
+    def clear_lines(self) -> None:
+        """Forget every bar line, detected or dragged, so you can tap them from scratch. The notes of bars you edited stay."""
+        self._push()
+        self.state.pop("tap_lines", None); self.state.pop("tap_start", None)
+        self.state["bar_times"] = self._initial_times()
+        self.state["lines_cleared"] = True
+        self._auto_cache = None
+        self.save()
 
     def _push(self) -> None:
         """Remember the bar lines and your bar edits before a change (⌘Z)."""
+        self._saved()
         self._undo.append(self._snap())
         del self._undo[:-200]
         self._redo.clear()
@@ -110,8 +180,7 @@ class AlignWork:
         if not self._undo:
             return False
         self._redo.append(self._snap())
-        self.state.update(self._undo.pop())
-        self._auto_cache = None
+        self._restore(self._undo.pop())
         self.save()
         return True
 
@@ -119,8 +188,7 @@ class AlignWork:
         if not self._redo:
             return False
         self._undo.append(self._snap())
-        self.state.update(self._redo.pop())
-        self._auto_cache = None
+        self._restore(self._redo.pop())
         self.save()
         return True
 
@@ -203,8 +271,69 @@ class AlignWork:
             raise ValueError("Bar lines must stay in order and at least 0.3 s apart")
         self._push()
         self.state["bar_times"] = [round(x, 4) for x in t]
+        self.state.pop("lines_cleared", None)
+        tl, st = self.state.get("tap_lines"), self.state.get("tap_start", 0)
+        if tl and st + len(t) <= len(tl):   # the bar lines of the form are a window onto the tapped lines: keep them in step
+            tl[st:st + len(t)] = self.state["bar_times"]
         self._auto_cache = None
         self.save()
+
+    def set_tap_lines(self, lines: list[float], start: int) -> None:
+        """Downbeats tapped over the whole recording, whatever the form: `start` says which of them is bar 1 of the form.
+        The form's n + 1 bar lines are the window of tapped lines from `start`; if fewer were tapped, the window is
+        carried on with the last bar length."""
+        t = [round(float(x), 4) for x in lines]
+        if len(t) < 2:
+            raise ValueError("Tap at least two bar lines")
+        if any(b - a < 0.3 for a, b in zip(t, t[1:])):
+            raise ValueError("Bar lines must stay in order and at least 0.3 s apart")
+        start = int(start)
+        if not 0 <= start < len(t) - 1:
+            raise ValueError(f"Bar 1 must be one of the first {len(t) - 1} tapped lines")
+        win = t[start:start + self.n + 1]
+        step = win[-1] - win[-2]
+        while len(win) < self.n + 1:
+            win.append(round(win[-1] + step, 4))
+        self._push()
+        self.state["tap_lines"], self.state["tap_start"] = t, start
+        self.state.pop("lines_cleared", None)
+        self.state["bar_times"] = win
+        self._auto_cache = None
+        self.save()
+
+    def set_barlines(self, lines: list[float]) -> None:
+        """Replace all the bar lines, any number of them (tapping, adding or removing one). Bars whose two lines stay put keep
+        their chords and your note edits; the others start empty until the chorus is matched again."""
+        if not self.form.data.get("free_form"):
+            raise ValueError("The number of bars of this work is fixed by its form")
+        t = [round(float(x), 4) for x in lines]
+        if len(t) < 2:
+            raise ValueError("A recording needs at least two bar lines")
+        if len(t) > 2001:
+            raise ValueError("Too many bar lines")
+        if any(b - a < 0.3 for a, b in zip(t, t[1:])):
+            raise ValueError("Bar lines must stay in order and at least 0.3 s apart")
+        self._push()
+        old = self.state["bar_times"]
+        same = {}   # new bar index -> old bar index
+        for i in range(len(t) - 1):
+            for j in range(len(old) - 1):
+                if abs(old[j] - t[i]) < 0.05 and abs(old[j + 1] - t[i + 1]) < 0.05:
+                    same[i] = j
+        chords = [self.bars[same[i]].chords if i in same else ["N.C."] for i in range(len(t) - 1)]
+        where = [[self.bars[same[i]].chorus, self.bars[same[i]].bar_in_chorus]
+                 if i in same and self.bars[same[i]].chorus else None for i in range(len(t) - 1)]
+        edits = {str(i + 1): self.state["bars"][str(j + 1)] for i, j in same.items() if str(j + 1) in self.state["bars"]}
+        self._set_bars(chords, where)
+        self.state["bar_times"], self.state["bars"] = t, edits
+        for k in ("tap_lines", "tap_start", "lines_cleared"):
+            self.state.pop(k, None)
+        self.save()
+
+    def _set_bars(self, chords: list, where: list, **changes) -> None:
+        label = next((x.get("label") for x in self.form.data.get("sections", []) if x.get("transcribe")), "transcription")
+        sec = {"label": label, "transcribe": True, "bars": len(chords), "chords": chords, "map": where}
+        self._write_form({"sections": [sec], "chart_offset": None, **changes})
 
     def _grid(self) -> np.ndarray:
         """Beat times for every bar of the form, from your bar lines (extended with the nearest bar length)."""
@@ -264,6 +393,8 @@ class AlignWork:
 
     def bars_view(self) -> list[dict]:
         auto = self.auto_abc()
+        matched = bool(self.form.data.get("free_form") and self.form.data.get("chorus_source"))
+        bass = self._bass_by_bar() if matched else None
         out = []
         for i, b in enumerate(self.bars):
             st = self.state["bars"].get(str(i + 1))
@@ -271,7 +402,8 @@ class AlignWork:
             abc = st["abc"] if locked else auto[i]
             out.append({"n": i + 1, "global": b.number, "chorus": b.chorus, "bar_in_chorus": b.bar_in_chorus,
                         "t0": self.state["bar_times"][i], "t1": self.state["bar_times"][i + 1],
-                        "locked": locked, "abc": abc, "chords": [] if self.free else _written_chords(b.chords, self.instrument),
+                        "locked": locked, "abc": abc, "chords": [] if self.free or b.chords == ["N.C."] else _written_chords(b.chords, self.instrument),
+                        "mismatch": bool(matched and b.chorus and _bass_fits(bass[i], b.chords) is False),
                         **self.bar_info(abc)})
         return out
 
@@ -407,6 +539,8 @@ class AlignWork:
                 "first_downbeat": float((self.form.data.get("grid") or {}).get("first_downbeat", 0.0)),
                 "engine": self.state.get("engine"), "engines": self.engines(),
                 "times": self.state["bar_times"], "bars": self.bars_view(),
+                "tap_lines": self.state.get("tap_lines"), "tap_start": self.state.get("tap_start", 0),
+                "lines_cleared": bool(self.state.get("lines_cleared")), "dirty": self.dirty(), "saved_at": self.state.get("saved_at"),
                 "horn": [[round(n["onset"], 3), round(n["offset"], 3), n["pitch"]] for n in horn],
                 "bass": [[round(n["onset"], 3), round(n["offset"], 3), n["pitch"]] for n in bass],
                 "written_shift": _WRITTEN_SEMIS.get(self.instrument, 0)}
@@ -440,10 +574,13 @@ class AlignWork:
     # ------------------------------------------------------------------ chords from an iReal chart
     def _bass_by_bar(self) -> list[dict]:
         """Per bar: the bass pitch classes heard on beat 1 (weight 1) and beat 3 (weight .5), from your bar lines."""
+        return self._bass_for_lines(self.state["bar_times"])
+
+    def _bass_for_lines(self, T: list[float]) -> list[dict]:
+        """The same for any list of bar lines (for example every line you tapped), one entry per bar."""
         _, bass = self.notes()
-        T = self.state["bar_times"]
         out = []
-        for i in range(self.n):
+        for i in range(len(T) - 1):
             beat = (T[i + 1] - T[i]) / self.bpb
             pcs: dict[int, float] = {}
             for n in bass:
@@ -517,6 +654,147 @@ class AlignWork:
                 "counted": sum(1 for x in bass if x),
                 "chorus_len": len(self.form.data["chorus"])}
 
+    def find_choruses(self, title: str, charts_json: Path, lines: list[float]) -> dict:
+        """Where do the chart's choruses start in the bars you tapped? The bass of every tapped bar is compared with the chart's
+        chords, in all 12 keys, by a Viterbi pass that follows the chart bar by bar and tolerates what recordings do: a bar
+        that does not match, an extra or a missing bar, a tag of extra bars on the last chord after the chart ends, and stretches
+        that are not the tune at all (other players, intros). The chart is a good bet for the main progression, not a promise."""
+        chart = _chart(title, charts_json)
+        bars = chart["bars"]
+        L_ = len(bars)
+        t = [float(x) for x in lines]
+        if len(t) < 3:
+            raise ValueError("Tap at least a few bar lines first")
+        bass = self._bass_for_lines(t)
+        if not any(bass):
+            raise ValueError("No bass notes to compare with (this transcription has no bass track)")
+        M = len(bass)
+        flats = _prefers_flats_key(self.form.data.get("key"))
+        base_pc, target_pc = _key_pc(chart.get("key")), _key_pc(self.form.data.get("key"))
+        exp = (target_pc - base_pc) % 12 if base_pc is not None and target_pc is not None else None
+
+        def ok(w, roots):
+            if not w:
+                return None
+            top = max(w, key=w.get)
+            return top in roots or sum(w.get(r, 0) for r in roots) >= 0.4 * sum(w.values())
+
+        NEG = -1e9
+        TAG, OUT = L_, L_ + 1
+        best = None
+        for tr in range(12):
+            tb = [[_transpose_plain(c, tr, flats) for c in bar] for bar in bars]
+            roots = [{pc for c in chords for pc in _chord_root_pcs(c)} for chords in tb]
+            hit = [[ok(bass[i], roots[p]) for p in range(L_)] + [ok(bass[i], roots[L_ - 1]), None] for i in range(M)]
+
+            def emit(i, st):
+                h = hit[i][st]
+                if st == OUT:
+                    return 0.5
+                if h is None:
+                    return 0.5   # no bass heard: neither for nor against
+                return (0.9 if st == TAG else 1.0) if h else 0.0
+            V = [[NEG] * (L_ + 2) for _ in range(M)]
+            B = [[-1] * (L_ + 2) for _ in range(M)]
+            V[0][OUT], V[0][0] = emit(0, OUT), emit(0, 0)
+            for i in range(1, M):
+                prev = V[i - 1]
+                for st in range(L_ + 2):
+                    cands = []
+                    if st == 0:
+                        cands = [(OUT, 0), (L_ - 1, 0), (TAG, 0)]
+                    elif st < L_:
+                        cands = [(st - 1, 0), (st, -0.6)] + ([(st - 2, -0.6)] if st >= 2 else [])
+                    elif st == TAG:
+                        cands = [(L_ - 1, 0), (TAG, 0)]
+                    else:
+                        cands = [(OUT, 0), (L_ - 1, 0), (TAG, 0)] + [(p, -0.8) for p in range(L_ - 1)]
+                    bs, bp = NEG, -1
+                    for ps, pen in cands:
+                        v = prev[ps] + pen
+                        if v > bs:
+                            bs, bp = v, ps
+                    if bp >= 0 and bs > NEG / 2:
+                        V[i][st] = bs + emit(i, st)
+                        B[i][st] = bp
+            end = max(range(L_ + 2), key=lambda x: V[M - 1][x])
+            total = V[M - 1][end]
+            key = (total, tr == exp)
+            if best is None or key > best[0]:
+                path = [end]
+                for i in range(M - 1, 0, -1):
+                    path.append(B[i][path[-1]])
+                best = (key, tr, path[::-1], hit)
+        (total, _), tr, path, hit = best
+        choruses, cur, prev = [], None, None
+        for i, st in enumerate(path):
+            if st == OUT:
+                if cur:
+                    choruses.append(cur); cur = None
+            elif st == 0 and prev != 0:
+                if cur:
+                    choruses.append(cur)
+                cur = {"start": i + 1, "end": i + 1, "chart": 0, "tag": 0, "hits": 0, "counted": 0}
+            if cur is not None and st != OUT:
+                cur["end"] = i + 1
+                cur["tag" if st == TAG else "chart"] += 1
+                if hit[i][st] is not None:
+                    cur["counted"] += 1
+                    cur["hits"] += bool(hit[i][st])
+            prev = st
+        if cur:
+            choruses.append(cur)
+        out = [{"n": k + 1, "start": c["start"], "end": c["end"], "bars": c["end"] - c["start"] + 1, "chart": c["chart"], "tag": c["tag"],
+                "score": round(c["hits"] / c["counted"], 2) if c["counted"] else None, "complete": c["chart"] >= L_ - 2}
+               for k, c in enumerate(choruses) if c["chart"] >= 4]
+        tags = sorted(c["tag"] for c in out if c["complete"])
+        return {"path": path, "title": chart["title"], "chart_bars": L_, "transpose": tr, "key": _name_pc((base_pc + tr) % 12, flats) if base_pc is not None else None,
+                "expected": exp is not None and tr == exp, "tapped_bars": M, "choruses": out,
+                "tag": tags[len(tags) // 2] if tags else 0}
+
+    def match_chorus(self, title: str, charts_json: Path, segments: list[dict] | None = None, apply: bool = False) -> dict:
+        """Which chart bar is each of your bars? Found from the bass; `segments` ({from, to, chart_bar}) say it by hand for a
+        stretch of bars (chart_bar 0: not part of the tune), so part of a chorus can be matched on its own. Bars where the
+        bass disagrees with the chart are flagged. Nothing is written unless `apply`; bar lines never move."""
+        found = self.find_choruses(title, charts_json, self.state["bar_times"])
+        chart = _chart(title, charts_json)
+        L_, tr = found["chart_bars"], found["transpose"]
+        flats = _prefers_flats_key(self.form.data.get("key"))
+        chorus = [[_transpose_plain(c, tr, flats) for c in bar] for bar in chart["bars"]]
+        n = self.n
+        # chart position of every bar: 0..L-1, L for a tag bar on the last chord, None for outside the tune
+        pos = [None if st > L_ else st for st in found["path"]][:n]
+        forced = set()
+        for g in segments or []:
+            a, z, k = int(g["from"]), int(g["to"]), int(g["chart_bar"])
+            if not (1 <= a <= z <= n and 0 <= k <= L_):
+                raise ValueError(f"Choose bars 1 to {n} and a chart bar 1 to {L_}")
+            for i in range(a - 1, z):
+                pos[i] = None if k == 0 else (k - 1 + i - (a - 1)) % L_
+                if pos[i] == 0:
+                    forced.add(i)
+        bass = self._bass_by_bar()
+        chords, where, out, count, last = [], [], [], 0, None
+        for i, p in enumerate(pos):
+            if p is None:
+                chords.append(["N.C."]); where.append(None)
+                out.append({"n": i + 1, "chorus": None, "chart_bar": None, "chord": None, "ok": None})
+                continue
+            if last is None or p < last - L_ // 2 or i in forced:
+                count += 1
+            last = p
+            c = chorus[min(p, L_ - 1)]
+            chords.append(c); where.append([count, p + 1])
+            out.append({"n": i + 1, "chorus": count, "chart_bar": p + 1, "chord": " ".join(c), "ok": _bass_fits(bass[i], c)})
+        if apply:
+            self._push()
+            self._set_bars(chords, where, chorus=chorus, chorus_before_ireal=self.form.data.get("chorus_before_ireal") or self.form.data.get("chorus"),
+                           chorus_source=f"iReal Pro: {chart['title']} (shifted {tr} semitones), matched to your bar lines")
+            for k, st in self.state["bars"].items():   # edited bars carry their chord symbols inside the ABC
+                st["abc"] = _swap_chords(st["abc"], _written_chords(self.bars[int(k) - 1].chords, self.instrument))
+            self.save()
+        return {"title": chart["title"], "chart_bars": L_, "key": found["key"], "bars": out}
+
     def preview_chart(self, title: str, charts_json: Path, transpose: int | None = None, rotation: int = 0) -> dict:
         """The chart's chords in the chosen key, starting at the chosen chart bar, without changing anything."""
         chart = _chart(title, charts_json)
@@ -588,6 +866,17 @@ class AlignWork:
         sc.insert(0, __import__("music21").metadata.Metadata(title=self.form.data.get("title", self.name),
                                                              composer=self.form.data.get("artist", "")))
         return L.write_xml(L.for_display(sc, True), out)
+
+
+_FORM_KEYS = ("sections", "chorus", "chorus_source", "chorus_before_ireal", "chart_offset")
+
+
+def _bass_fits(heard: dict, chords: list[str]) -> bool | None:
+    """Does the bass of a bar agree with its chords? None when there is no bass to judge by."""
+    if not heard:
+        return None
+    roots = {pc for c in chords for pc in _chord_root_pcs(c)}
+    return max(heard, key=heard.get) in roots or sum(heard.get(r, 0) for r in roots) >= 0.4 * sum(heard.values())
 
 
 _NAMES_FLAT = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]

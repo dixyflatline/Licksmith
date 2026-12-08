@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 from pathlib import Path
 
@@ -257,6 +258,13 @@ def cmd_licks(a):
         for l in lib.list_licks():
             print(f"{l['number']:>4}  {l['label']:<60} {l['state']:<9} {', '.join(l['all_tags'][:6])}")
         return
+    if a.action == "export":
+        import json as _json
+        out = Path(a.file or f"licksmith_licks_{datetime.now():%Y%m%d}.json")
+        data = lib.export_licks()
+        out.write_text(_json.dumps(data, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+        print(f"Exported {data['count']} licks to {out}")
+        return
     if a.action == "rebeam":
         print(f"Rewrote {lib.rebeam_files()} lick files with beams (old copies in {lib.lib / 'licks' / 'before-beams'})")
         return
@@ -329,7 +337,7 @@ def main(argv=None):
     s.add_argument("--no-browser", action="store_true"); s.set_defaults(fn=cmd_serve)
 
     s = sub.add_parser("licks", help="import / list licks without the web app")
-    s.add_argument("action", choices=["import", "list", "rebeam"]); s.add_argument("file", nargs="?")
+    s.add_argument("action", choices=["import", "list", "rebeam", "export"]); s.add_argument("file", nargs="?")
     s.add_argument("--mode", default="auto", choices=["auto", "sheet", "single", "range"])
     s.add_argument("--bars", help="for --mode range, e.g. 17-20,33-36")
     s.add_argument("--pitch", default="auto", choices=["auto", "written", "concert"])
