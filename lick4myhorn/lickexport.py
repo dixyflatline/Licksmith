@@ -57,6 +57,8 @@ def _origin_links(o: dict, source_info: dict | None) -> dict:
     url = o.get("url") or src.get("url")
     o["url"] = url
     o["video_title"] = o.get("video_title") or src.get("title")
+    if src.get("transpose"):
+        o["transpose"] = src["transpose"]  # the clip is shifted this many semitones from the video
     vid = video_id(url)
     o["type"] = "youtube" if vid else ("file" if o.get("work") else None)
     o["video_id"] = vid
@@ -210,6 +212,7 @@ audio.bar_marks               seconds into audio.mp3 where each bar starts (last
 t_audio                       seconds into audio.mp3 for that note/chord, following the bar marks.
 origin.url / watch_url / embed_url
                               the original recording (YouTube) and a link that starts at the lick.
+origin.transpose              present when the recording was transposed on import: semitones from the video to audio.mp3.
 t_video                       seconds into the YouTube video: t_video = t_audio + origin.clip_start.
 origin.approximate            true for licks saved before Licksmith stored the origin: the start can be off by ~0.1 s.
 

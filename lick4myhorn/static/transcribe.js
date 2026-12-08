@@ -9,6 +9,13 @@ const INSTR_NAMES = {
   tuba: "Tuba", french_horn: "French horn", brass_section: "Brass section", soprano_and_alto_sax: "Alto / soprano sax", tenor_sax: "Tenor sax",
   baritone_sax: "Baritone sax", clarinet: "Clarinet", flutes: "Flute", chromatic_percussion: "Vibes / mallets",
 };
+// -12…+12 semitones, applied to the audio itself before it is transcribed
+const INTERVALS = ["minor 2nd", "major 2nd", "minor 3rd", "major 3rd", "perfect 4th", "tritone", "perfect 5th", "minor 6th", "major 6th", "minor 7th", "major 7th", "octave"];
+function shiftOptions() {
+  return Array.from({ length: 25 }, (_, i) => 12 - i).map(n => n === 0
+    ? `<option value="0" selected>Original key</option>`
+    : `<option value="${n}">${n > 0 ? "+" : "−"}${Math.abs(n)}: ${n > 0 ? "up" : "down"} a${Math.abs(n) === 12 ? "n" : ""} ${INTERVALS[Math.abs(n) - 1]}</option>`).join("");
+}
 const MODEL_HINT = { small: "fastest, least accurate", medium: "balanced", large: "most accurate, slowest" };
 
 // "Also in the recording" checkboxes, shared by the new-transcription form and the "transcribe again" panel.
@@ -44,6 +51,9 @@ VIEWS.transcribe = async () => {
         <div id="trUrlRow"><input id="trUrl" placeholder="https://www.youtube.com/watch?v=…  or  https://music.youtube.com/watch?v=…" style="width:100%"></div>
         <div id="trFileRow" style="display:none"><input id="trFile" type="file" accept="audio/*,video/*,.mp3,.m4a,.wav,.flac,.ogg,.aac,.webm,.mp4"></div>
         <div class="row" style="margin-top:10px">
+          <label class="small">Transpose the recording <select id="trShift">${shiftOptions()}</select></label>
+        </div>
+        <div class="row" style="margin-top:10px">
           <label class="small">Title <input id="trTitle" placeholder="from the video / file name" style="width:230px"></label>
           <label class="small">Artist <input id="trArtist" placeholder="optional" style="width:180px"></label>
           <label class="small">Lead instrument <select id="trLead">${opts.leads.map(l => `<option value="${l.id}">${esc(l.label)}</option>`).join("")}</select></label>
@@ -78,7 +88,7 @@ VIEWS.transcribe = async () => {
     body.innerHTML = list.length ? list.map(w => {
       const ok = w.has_audio && w.engines.length;
       const chips = [w.aligned ? "bars edited" : "no bar edits yet", `${w.engines.length} transcription${w.engines.length === 1 ? "" : "s"}`,
-        ...(ok ? [] : [w.has_audio ? "no transcription" : "no audio"]), `${w.mb} MB`, `changed ${when(w.changed)}`];
+        ...(ok ? [] : [w.has_audio ? "no transcription" : "no audio"]), ...(w.transpose ? [`transposed ${w.transpose > 0 ? "+" : ""}${w.transpose}`] : []), `${w.mb} MB`, `changed ${when(w.changed)}`];
       return `<div class="row" style="padding:8px 0;border-top:1px solid var(--line);align-items:baseline">
         <div class="grow"><b>${esc(w.title)}</b>${w.artist ? ` <span class="muted">— ${esc(w.artist)}</span>` : ""}
           <div class="muted">${esc(w.work)} · ${chips.map(esc).join(" · ")}</div>
@@ -154,7 +164,7 @@ VIEWS.transcribe = async () => {
 
   $("#trGo").onclick = async () => {
     const m = $("#trMsg"), file = $("input[name=trSrc]:checked").value === "file";
-    const body = { title: $("#trTitle").value, artist: $("#trArtist").value, instrument: $("#trLead").value, model: $("#trModel").value, band: chosenBand($("#trBand")) };
+    const body = { title: $("#trTitle").value, artist: $("#trArtist").value, instrument: $("#trLead").value, model: $("#trModel").value, band: chosenBand($("#trBand")), transpose: Number($("#trShift").value) };
     m.style.color = ""; m.textContent = "Sending…"; $("#trGo").disabled = true;
     try {
       if (file) {
@@ -162,7 +172,7 @@ VIEWS.transcribe = async () => {
         if (!f) throw new Error("Choose an audio file first");
         const fd = new FormData();
         fd.append("file", f);
-        for (const k of ["title", "artist", "instrument", "model"]) fd.append(k, body[k]);
+        for (const k of ["title", "artist", "instrument", "model", "transpose"]) fd.append(k, body[k]);
         fd.append("band", body.band.join(","));
         const r = await fetch("/api/transcribe/upload", { method: "POST", body: fd });
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
@@ -171,7 +181,7 @@ VIEWS.transcribe = async () => {
         await api("/api/transcribe/url", { body: { ...body, url: $("#trUrl").value.trim() } });
       }
       m.textContent = "Started: it appears below.";
-      $("#trUrl").value = ""; $("#trFile").value = "";
+      $("#trUrl").value = ""; $("#trFile").value = ""; $("#trShift").value = "0";
       $("#trNew").open = false;
       window.trKick();
     } catch (err) { m.textContent = err.message; m.style.color = "var(--again)"; }

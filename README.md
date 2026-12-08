@@ -147,7 +147,8 @@ Useful knobs:
 
 `licksmith serve`, then the **Transcribe** tab (it was called Align).
 
-- **New transcription**: paste a YouTube or YouTube Music link, or choose an audio file. Pick the lead instrument (trumpet, alto or
+- **New transcription**: paste a YouTube or YouTube Music link, or choose an audio file. You can transpose the recording by up to an octave either way
+  (same tempo): the playback, notes and chords then all come out in the new key. Pick the lead instrument (trumpet, alto or
   tenor sax, trombone, flute), the Muscriptor model (large is the most accurate and the slowest; the licence of each model has to be
   accepted once on Hugging Face), and tick who else plays on the recording. Telling Muscriptor the real band matters: notes of an
   instrument that is not listed get filed under another one (a flute listed as "organ", a trumpet line landing on the bass). A bass

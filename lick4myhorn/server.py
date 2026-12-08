@@ -94,11 +94,13 @@ def create_app(root: Path) -> FastAPI:
             raise HTTPException(422, "Paste a YouTube or YouTube Music link (it starts with https://)")
         return _guard(lambda: transcriber.submit("url", url=url, title=str(body.get("title", "")).strip(),
                                                  artist=str(body.get("artist", "")).strip(), instrument=body.get("instrument"),
-                                                 model=body.get("model"), band=body.get("band"), label=url))
+                                                 model=body.get("model"), band=body.get("band"),
+                                                 transpose=body.get("transpose"), label=url))
 
     @app.post("/api/transcribe/upload")
     async def transcribe_upload(file: UploadFile = File(...), title: str = Form(""), artist: str = Form(""),
-                                instrument: str = Form("trumpet"), model: str = Form("large"), band: str | None = Form(None)):
+                                instrument: str = Form("trumpet"), model: str = Form("large"), band: str | None = Form(None),
+                                transpose: int = Form(0)):
         (lib.lib / "works").mkdir(parents=True, exist_ok=True)
         ext = Path(file.filename or "audio").suffix.lower()[:8] or ".audio"
         tmp = lib.lib / "works" / f"_upload-{uuid.uuid4().hex[:8]}{ext}"
@@ -107,6 +109,7 @@ def create_app(root: Path) -> FastAPI:
                 f.write(chunk)
         return _guard(lambda: transcriber.submit("file", file=str(tmp), filename=file.filename, title=title.strip(),
                                                  artist=artist.strip(), instrument=instrument, model=model, band=_band(band),
+                                                 transpose=transpose,
                                                  label=file.filename or "audio file"))
 
     @app.post("/api/transcribe/{work}/run")
@@ -176,13 +179,13 @@ def create_app(root: Path) -> FastAPI:
             engines = sorted(p.name for p in (d / "engines").glob("*") if (p / "raw.mid").exists()) if (d / "engines").exists() else []
             edits = [f.stat().st_mtime for f in (d / "align.json", d / "form.json") if f.exists()]
             out.append({"work": d.name, "title": fm.get("title", d.name), "artist": fm.get("artist", ""), "url": src.get("url", ""),
-                        "video": vid, "has_audio": (d / "audio.wav").exists(), "engines": engines,
+                        "video": vid, "transpose": (fm.get("source") or {}).get("transpose", 0), "has_audio": (d / "audio.wav").exists(), "engines": engines,
                         "has_form": (d / "form.json").exists(), "aligned": (d / "align.json").exists(),
                         "mb": round(_du(d) / 1e6, 1), "changed": max(edits) if edits else d.stat().st_mtime})
             if vid:
-                seen.setdefault(vid, []).append(d.name)
+                seen.setdefault((vid, out[-1]["transpose"]), []).append(d.name)
         for w in out:
-            w["same_video_as"] = [n for n in seen.get(w["video"], []) if n != w["work"]] if w["video"] else []
+            w["same_video_as"] = [n for n in seen.get((w["video"], w["transpose"]), []) if n != w["work"]] if w["video"] else []
         return out
 
     @app.delete("/api/align/{work}")

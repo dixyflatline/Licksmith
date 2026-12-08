@@ -2,7 +2,7 @@
 a work (library/works/<name>/) out that the Align editor can open.
 
 Steps of one job (run one after another in a background thread, since Muscriptor is heavy):
-  1. get the audio        yt-dlp download, or convert the uploaded file       -> audio.wav
+  1. get the audio        yt-dlp download, or convert the uploaded file       -> audio.wav (transposed if asked)
   2. a first guess        tempo, first downbeat, number of bars              -> form.json (free form: no chord chart)
   3. Muscriptor           lead instrument + the rest of the band, whole file  -> engines/<name>/{raw.mid, notes.json, bass.json}
   4. a key guess          from the transcribed notes                         -> form.json "key"
@@ -134,12 +134,18 @@ class Transcriber:
         model = opts.get("model") or "large"
         if model not in MODELS:
             raise ValueError(f"Unknown model {model}")
+        try:
+            transpose = int(opts.get("transpose") or 0)
+        except (TypeError, ValueError):
+            raise ValueError("Transpose must be a whole number of semitones") from None
+        if not -12 <= transpose <= 12:
+            raise ValueError("Transpose must be between -12 and 12 semitones")
         first = {"url": "download", "file": "convert"}.get(kind)
         job = {"id": uuid.uuid4().hex[:10], "kind": kind, "state": "queued", "message": "Waiting for its turn", "progress": 0.0,
                "steps": ([first, "prepare"] if first else []) + ["model", "transcribe", "notes"], "step": None, "detail": "", "step_frac": 0.0,
                "work": opts.get("work"), "title": opts.get("title") or "", "created": time.time(), "error": None,
                "label": opts.get("label") or opts.get("title") or opts.get("url") or "recording"}
-        job["opts"] = {**opts, "instrument": lead, "model": model, "band": self._band(opts.get("band"), lead)}
+        job["opts"] = {**opts, "instrument": lead, "model": model, "transpose": transpose, "band": self._band(opts.get("band"), lead)}
         with self._lock:
             self.jobs[job["id"]] = job
             self.q.put(job["id"])
@@ -256,7 +262,7 @@ class Transcriber:
                     mb = f" of {total / 1e6:.1f} MB" if total else ""
                     self._step(job, "download", f"Downloading the audio: {round(frac * 100)}%{mb}", 0.95 * frac)
 
-            fetch(o["url"], tmp, on_dl)
+            fetch(o["url"], tmp, on_dl, o["transpose"])
             src = json.loads((tmp / "source.json").read_text())
             vt, va = split_artist_title(src.get("title") or "", src.get("uploader"))
             title, artist = (o.get("title") or vt or "Recording").strip(), (o.get("artist") or va or "").strip()
@@ -265,11 +271,13 @@ class Transcriber:
             self._step(job, "convert", "Converting the audio file to WAV…", 0.2, "preparing")
             up = Path(o["file"])
             shutil.move(str(up), tmp / up.name)
-            to_wav(tmp / up.name, tmp / "audio.wav")
+            to_wav(tmp / up.name, tmp / "audio.wav", o["transpose"])
             stem = clean_title(Path(o.get("filename") or up.name).stem.replace("_", " "))
             vt, va = split_artist_title(stem, "")
             title, artist = (o.get("title") or vt or "Recording").strip(), (o.get("artist") or va or "").strip()
             source = {"audio": "audio.wav", "file": o.get("filename") or up.name}
+        if o["transpose"]:
+            source["transpose"] = o["transpose"]  # audio.wav is this many semitones away from the original
         d = unique_dir(self.works, work_name(title, artist))
         tmp.rename(d)
         job.update(work=d.name, title=title)

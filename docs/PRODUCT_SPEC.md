@@ -425,7 +425,7 @@ The editor card floats (sticky) at the top while scrolling the bars grid, so the
 
 ### 15.2 New transcription (`transcribe.py`)
 
-Inputs: a **YouTube / YouTube Music link** or an **uploaded audio file**; lead instrument (trumpet, alto sax, tenor sax, trombone, flute); Muscriptor model size (small / medium / large, large is the most accurate and slowest; licence per model accepted once on Hugging Face); checkboxes for **who else plays** on the recording (the band). Telling the model the true band matters: notes of an unlisted instrument get filed under another (a flute listed as "organ", a trumpet line landing in the bass track). **A bass is always included** because bass notes set the bar lines.
+Inputs: a **YouTube / YouTube Music link** or an **uploaded audio file**; lead instrument (trumpet, alto sax, tenor sax, trombone, flute); Muscriptor model size (small / medium / large, large is the most accurate and slowest; licence per model accepted once on Hugging Face); checkboxes for **who else plays** on the recording (the band); **transpose** (−12…+12 concert semitones, default 0). Transposition pitch-shifts the audio itself at the same tempo (ffmpeg `asetrate`+`atempo`) when `audio.wav` is made, so every later step works in the new key; it is stored as `source.transpose`. Telling the model the true band matters: notes of an unlisted instrument get filed under another (a flute listed as "organ", a trumpet line landing in the bass track). **A bass is always included** because bass notes set the bar lines.
 
 Title/artist are cleaned from the video title (`clean_title`: strips "(Official Video)", "[HD]" etc.; `split_artist_title`: "Artist - Title" pattern, else the uploader minus " - Topic").
 

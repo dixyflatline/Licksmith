@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 
-def fetch(url: str, work_dir: Path, on_progress=None) -> Path:
+def fetch(url: str, work_dir: Path, on_progress=None, transpose: int = 0) -> Path:
     work_dir.mkdir(parents=True, exist_ok=True)
     try:
         import yt_dlp
@@ -34,15 +34,21 @@ def fetch(url: str, work_dir: Path, on_progress=None) -> Path:
     wav = work_dir / "audio.wav"
     if on_progress:
         on_progress(1.0, -1)  # downloaded; converting next
-    to_wav(downloaded, wav)
+    to_wav(downloaded, wav, transpose)
     (work_dir / "source.json").write_text(json.dumps(
         {"url": url, "title": info.get("title"), "duration": info.get("duration"),
-         "uploader": info.get("uploader"), "file": downloaded.name}, indent=1))
+         "uploader": info.get("uploader"), "file": downloaded.name, "transpose": transpose}, indent=1))
     return wav
 
 
-def to_wav(src: Path, wav: Path) -> Path:
+def to_wav(src: Path, wav: Path, transpose: int = 0) -> Path:
+    """Convert to 44.1 kHz WAV, optionally moving the pitch by `transpose` semitones at the same tempo."""
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("ffmpeg is not installed (brew install ffmpeg).")
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-ar", "44100", str(wav)], check=True)
+    shift = []
+    if transpose:
+        ratio = 2 ** (transpose / 12)
+        # play faster/slower to move the pitch, then stretch time back; atempo only goes down to 0.5, which covers +12
+        shift = ["-af", f"aresample=44100,asetrate={round(44100 * ratio)},aresample=44100,atempo={44100 / round(44100 * ratio):.8f}"]
+    subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", str(src), "-vn", *shift, "-ar", "44100", str(wav)], check=True)
     return wav
